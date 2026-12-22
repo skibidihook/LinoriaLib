@@ -9,7 +9,6 @@ local GuiService = CloneRef(game:GetService('GuiService'))
 local Teams = CloneRef(game:GetService('Teams'))
 local Players = CloneRef(game:GetService('Players'))
 local RunService = CloneRef(game:GetService('RunService'))
-local TweenService = CloneRef(game:GetService('TweenService'))
 local PreRender = RunService.PreRender
 
 local function GetMouseX()
@@ -248,6 +247,74 @@ function Library:GiveSignal(Signal)
         return
     end
     table.insert(Library.Signals, Signal)
+end
+
+function Library:MakeScrollable(Scroll)
+    Scroll.ScrollingEnabled = false
+    Scroll.Active = false
+    local DragInput, DragY, DragOffset, ThumbDrag
+
+    local function Available()
+        if Library.Unloaded or not ScreenGui.Enabled then return false end
+        local Ancestor = Scroll
+        while Ancestor and Ancestor ~= ScreenGui do
+            if Ancestor:IsA('GuiObject') and not Ancestor.Visible then return false end
+            Ancestor = Ancestor.Parent
+        end
+        return Ancestor == ScreenGui
+    end
+
+    local function Move(Value)
+        local Limit = math.max(0, Scroll.AbsoluteCanvasSize.Y - Scroll.AbsoluteWindowSize.Y)
+        Scroll.CanvasPosition = Vector2.new(Scroll.CanvasPosition.X, math.clamp(Value, 0, Limit))
+    end
+
+    Scroll.InputChanged:Connect(function(Input)
+        if Input.UserInputType ~= Enum.UserInputType.MouseWheel or not Available() then return end
+        for Frame in next, Library.OpenedFrames do
+            if Frame.Visible and Library:IsMouseOverFrame(Frame) and not Scroll:IsDescendantOf(Frame) then return end
+        end
+        Move(Scroll.CanvasPosition.Y - Input.Position.Z * 40)
+    end)
+
+    Scroll.InputBegan:Connect(function(Input)
+        if DragInput or not Available() then return end
+        local Touch = Input.UserInputType == Enum.UserInputType.Touch
+        local Thumb = Input.UserInputType == Enum.UserInputType.MouseButton1
+            and Scroll.ScrollBarThickness > 0
+            and GetMouseX() >= Scroll.AbsolutePosition.X + Scroll.AbsoluteSize.X - Scroll.ScrollBarThickness
+        if not Touch and not Thumb then return end
+        DragInput, DragY, DragOffset, ThumbDrag = Input, Input.Position.Y, Scroll.CanvasPosition.Y, Thumb
+    end)
+
+    local Changed = InputService.InputChanged:Connect(function(Input)
+        if not DragInput then return end
+        if not Available() then
+            DragInput = nil
+            return
+        end
+        if Input ~= DragInput and not (ThumbDrag and Input.UserInputType == Enum.UserInputType.MouseMovement) then return end
+        local Delta = Input.Position.Y - DragY
+        if ThumbDrag then
+            Delta *= -Scroll.AbsoluteCanvasSize.Y / math.max(1, Scroll.AbsoluteWindowSize.Y)
+        end
+        Move(DragOffset - Delta)
+    end)
+    local Ended = InputService.InputEnded:Connect(function(Input)
+        if Input == DragInput then DragInput = nil end
+    end)
+    local FocusLost = InputService.WindowFocusReleased:Connect(function() DragInput = nil end)
+    Library:GiveSignal(Changed)
+    Library:GiveSignal(Ended)
+    Library:GiveSignal(FocusLost)
+    Scroll.Destroying:Connect(function()
+        DragInput = nil
+        Changed:Disconnect()
+        Ended:Disconnect()
+        FocusLost:Disconnect()
+    end)
+    Scroll:GetPropertyChangedSignal('AbsoluteCanvasSize'):Connect(function() Move(Scroll.CanvasPosition.Y) end)
+    Scroll:GetPropertyChangedSignal('AbsoluteWindowSize'):Connect(function() Move(Scroll.CanvasPosition.Y) end)
 end
 
 function Library:Unload()
@@ -1722,6 +1789,7 @@ do
             ScrollBarThickness = 3, ScrollBarImageColor3 = Library.AccentColor,
         })
         Library:AddToRegistry(Scrolling, { ScrollBarImageColor3 = 'AccentColor' })
+        Library:MakeScrollable(Scrolling)
 
         Library:Create('UIListLayout', {
             Padding = UDim.new(0, 0), FillDirection = Enum.FillDirection.Vertical,
@@ -1762,7 +1830,7 @@ do
                 local Button = Library:Create('Frame', {
                     BackgroundColor3 = Library.MainColor, BorderColor3 = Library.OutlineColor,
                     BorderMode = Enum.BorderMode.Middle, Size = UDim2.new(1, -1, 0, 20),
-                    ZIndex = 23, Active = true, Parent = Scrolling,
+                    ZIndex = 23, Active = false, Parent = Scrolling,
                 })
                 Library:AddToRegistry(Button, { BackgroundColor3 = 'MainColor', BorderColor3 = 'OutlineColor' })
                 local ButtonLabel = Library:CreateLabel({
@@ -2207,6 +2275,7 @@ function Library:CreateWindow(...)
                 BottomImage = '', TopImage = '', ScrollBarThickness = 0,
                 ZIndex = 2, Parent = TabFrame,
             })
+            Library:MakeScrollable(Side)
             Library:Create('UIListLayout', {
                 Padding = UDim.new(0, 8), FillDirection = Enum.FillDirection.Vertical,
                 SortOrder = Enum.SortOrder.LayoutOrder,
@@ -2412,47 +2481,76 @@ function Library:CreateWindow(...)
     end
 
     local TransparencyCache = {}
-    local Toggled, Fading = false, false
+    local Toggled, Fading, Prepared = false, false, false
+
+    local function Track(Desc)
+        if TransparencyCache[Desc] then return end
+        local Cache = {}
+        if Desc:IsA('ImageLabel') then
+            Cache.ImageTransparency, Cache.BackgroundTransparency = {}, {}
+        elseif Desc:IsA('TextLabel') or Desc:IsA('TextBox') then
+            Cache.TextTransparency = {}
+        elseif Desc:IsA('Frame') or Desc:IsA('ScrollingFrame') then
+            Cache.BackgroundTransparency = {}
+        elseif Desc:IsA('UIStroke') then
+            Cache.Transparency = {}
+        else
+            return
+        end
+        TransparencyCache[Desc] = Cache
+    end
+
+    Library:GiveSignal(Outer.DescendantAdded:Connect(function(Desc)
+        if Prepared then Track(Desc) end
+    end))
+    Library:GiveSignal(Outer.DescendantRemoving:Connect(function(Desc)
+        TransparencyCache[Desc] = nil
+    end))
+    Outer.Destroying:Connect(function() table.clear(TransparencyCache) end)
+
+    local function ApplyFade(Alpha)
+        for Desc, Cache in next, TransparencyCache do
+            for Property, Values in next, Cache do
+                if Values.Original == nil then Values.Original = Desc[Property] end
+                if Values.Start == nil then Values.Start = Desc[Property] end
+                local Target = Toggled and Values.Original or 1
+                if Values.Original ~= 1 then
+                    Desc[Property] = Values.Start + (Target - Values.Start) * Alpha
+                end
+            end
+        end
+    end
 
     function Library:Toggle()
-        if Fading or Library.Unloaded then return end
+        if Fading or Library.Unloaded or not Outer.Parent then return end
         local FadeTime = Config.MenuFadeTime
-        Fading = true
         Toggled = not Toggled
         if not Toggled and Library.UnfocusTextBox then Library:UnfocusTextBox() end
 
-        if Toggled then Outer.Visible = true end
-
-        for _, Desc in next, Outer:GetDescendants() do
-            local Properties = {}
-            if Desc:IsA('ImageLabel') then
-                table.insert(Properties, 'ImageTransparency')
-                table.insert(Properties, 'BackgroundTransparency')
-            elseif Desc:IsA('TextLabel') or Desc:IsA('TextBox') then
-                table.insert(Properties, 'TextTransparency')
-            elseif Desc:IsA('Frame') or Desc:IsA('ScrollingFrame') then
-                table.insert(Properties, 'BackgroundTransparency')
-            elseif Desc:IsA('UIStroke') then
-                table.insert(Properties, 'Transparency')
-            end
-
-            local Cache = TransparencyCache[Desc]
-            if not Cache then
-                Cache = {}
-                TransparencyCache[Desc] = Cache
-            end
-            for _, Prop in next, Properties do
-                if not Cache[Prop] then Cache[Prop] = Desc[Prop] end
-                if Cache[Prop] == 1 then continue end
-                TweenService:Create(Desc, TweenInfo.new(FadeTime, Enum.EasingStyle.Linear), {
-                    [Prop] = Toggled and Cache[Prop] or 1,
-                }):Play()
-            end
+        if type(FadeTime) ~= 'number' or not math.isfinite(FadeTime) or FadeTime <= 0 then
+            if Toggled and Prepared then ApplyFade(1) end
+            Outer.Visible = Toggled
+            return
         end
 
-        task.wait(FadeTime)
-        if Library.Unloaded then return end
-        Outer.Visible = Toggled
+        Fading = true
+        if not Prepared then
+            Prepared = true
+            for _, Desc in next, Outer:GetDescendants() do Track(Desc) end
+        end
+        for Desc, Cache in next, TransparencyCache do
+            for Property, Values in next, Cache do Values.Start = Desc[Property] end
+        end
+        if Toggled then Outer.Visible = true end
+
+        local Started = os.clock()
+        while not Library.Unloaded and Outer.Parent do
+            local Alpha = math.min(1, (os.clock() - Started) / FadeTime)
+            ApplyFade(Alpha)
+            if Alpha == 1 then break end
+            PreRender:Wait()
+        end
+        if not Library.Unloaded and Outer.Parent then Outer.Visible = Toggled end
         Fading = false
     end
 
