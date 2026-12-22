@@ -1,6 +1,8 @@
 # LinoriaLib
 A Roblox UI library inspired by Splix, BBot and many others.
 
+[Input behavior and local verification](INPUT_BEHAVIOR.md) describes cursor ownership, custom text input, and the tested changes.
+
 Used in the Linoria script hub: https://kyaru.cloud
 
 ###### Example Script: 

@@ -180,7 +180,7 @@ function Library:CreateLabel(Properties, IsHud)
 end;
 
 function Library:MakeDraggable(Instance, Cutoff)
-	Instance.Active = true;
+	Instance.Active = false;
 
 	Instance.InputBegan:Connect(function(Input)
 		if Input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -193,7 +193,7 @@ function Library:MakeDraggable(Instance, Cutoff)
 				return;
 			end;
 
-			while InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
+			while not Library.Unloaded and Instance.Parent and Instance.Visible and InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
 				Instance.Position = UDim2.new(
 					0,
 					Mouse.X - ObjPos.X + (Instance.Size.X.Offset * Instance.AnchorPoint.X),
@@ -207,9 +207,12 @@ function Library:MakeDraggable(Instance, Cutoff)
 	end)
 end;
 
-local DraggingGui = Instance.new("ScreenGui", gethui());
+local DraggingGui = Instance.new("Frame");
+DraggingGui.BackgroundTransparency = 1;
+DraggingGui.Size = UDim2.fromScale(1, 1);
+DraggingGui.Parent = ScreenGui;
 function Library:MakeDraggableOutline(Instance, Cutoff)
-	Instance.Active = true;
+	Instance.Active = false;
 
 	Instance.InputBegan:Connect(function(Input)
 		if Input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -234,7 +237,7 @@ function Library:MakeDraggableOutline(Instance, Cutoff)
 				Color = Library.AccentColor or Color3.new(0, 0, 0);
 			});
 
-			while InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
+			while not Library.Unloaded and Instance.Parent and Instance.Visible and InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
 				frame.Position = UDim2.new(
 					0,
 					Mouse.X - ObjPos.X + (Instance.Size.X.Offset * Instance.AnchorPoint.X),
@@ -244,6 +247,7 @@ function Library:MakeDraggableOutline(Instance, Cutoff)
 				uistroke.Color = Library.AccentColor or Color3.new(0, 0, 0);
 				RenderStepped:Wait();
 			end;
+			if Library.Unloaded or not Instance.Parent then frame:Destroy() return end
 			Instance.Position = UDim2.new(
 				0,
 				Mouse.X - ObjPos.X + (Instance.Size.X.Offset * Instance.AnchorPoint.X),
@@ -445,18 +449,20 @@ function Library:GiveSignal(Signal)
 end
 
 function Library:Unload()
-	-- Unload all of the signals
-	for Idx = #Library.Signals, 1, -1 do
-		local Connection = table.remove(Library.Signals, Idx)
-		Connection:Disconnect()
+	if Library.Unloaded then return end
+	Library.Unloaded = true
+	for Index = #Library.Signals, 1, -1 do
+		table.remove(Library.Signals, Index):Disconnect()
 	end
-
-	-- Call our unload callback, maybe to undo some hooks etc
-	if Library.OnUnload then
-		Library.OnUnload()
-	end
-
+	local Callback = Library.OnUnload
+	Library.OnUnload = nil
+	local Success, Failure = true, nil
+	if Callback then Success, Failure = pcall(Callback) end
 	ScreenGui:Destroy()
+	table.clear(Library.Registry)
+	table.clear(Library.RegistryMap)
+	table.clear(Library.HudRegistry)
+	if not Success then error(Failure, 0) end
 end
 
 function Library:OnUnload(Callback)
@@ -4285,23 +4291,12 @@ function Library:CreateWindow(...)
 		return Tab;
 	end;
 
-	local ModalElement = Library:Create('TextButton', {
-		BackgroundTransparency = 1;
-		Size = UDim2.new(0, 0, 0, 0);
-		Visible = true;
-		Text = '';
-		Modal = false;
-		Parent = Library:Create("ScreenGui", {
-			Parent = game:GetService("CoreGui");
-		});
-	});
-
 	local TransparencyCache = {};
 	local Toggled = false;
 	local Fading = false;
 
 	function Library:Toggle()
-		if Fading then
+		if Fading or Library.Unloaded then
 			return;
 		end;
 
@@ -4310,67 +4305,7 @@ function Library:CreateWindow(...)
 		Toggled = (not Toggled);
 		_UI_IS_VISIBLE = Toggled;
 
-		ModalElement.Modal = Toggled;
-
-
-
-		if Toggled then
-			-- A bit scuffed, but if we're going from not toggled -> toggled we want to show the frame immediately so that the fade is visible.
-			Outer.Visible = true;
-			local guiservice = game:GetService("GuiService");
-			task.spawn(function()
-				-- TODO: add cursor fade?
-				local State = InputService.MouseIconEnabled;
-				--local Cursor = Drawing.new('Triangle');
-				--Cursor.Thickness = 1;
-				--Cursor.Filled = true;
-				--Cursor.Visible = true;
-
-				--local CursorOutline = Drawing.new('Triangle');
-				--CursorOutline.Thickness = 1;
-				--CursorOutline.Filled = false;
-				--CursorOutline.Color = Color3.new(0, 0, 0);
-				--CursorOutline.Visible = true;
-
-				local Cursor = Instance.new("ImageLabel", ScreenGui);
-				Cursor.Image = "http://www.roblox.com/asset/?id=4292970642";
-				Cursor.BackgroundTransparency = 1;
-				Cursor.ZIndex = 100;
-
-				local CursorOutline = Instance.new("ImageLabel", ScreenGui);
-				CursorOutline.Image = "http://www.roblox.com/asset/?id=4292970642";
-				CursorOutline.ImageColor3 = Color3.new();
-				CursorOutline.BackgroundTransparency = 1;
-				CursorOutline.ZIndex = 99;
-
-				Cursor.Size, CursorOutline.Size = UDim2.fromOffset(17, 17),  UDim2.fromOffset(19, 19);
-				Cursor.Rotation, CursorOutline.Rotation = -45, -45;
-				while Toggled and ScreenGui.Parent do
-					InputService.MouseIconEnabled = false;
-
-					local mPos = InputService:GetMouseLocation();
-					local udim = UDim2.fromOffset(mPos.X, mPos.Y - guiservice:GetGuiInset().Y - 1);
-
-					Cursor.ImageColor3 = Library.AccentColor;
-					Cursor.Position, CursorOutline.Position = udim, udim - UDim2.fromOffset(1, 1);
-
-					--Cursor.PointA = Vector2.new(mPos.X, mPos.Y);
-					--Cursor.PointB = Vector2.new(mPos.X + 16, mPos.Y + 6);
-					--Cursor.PointC = Vector2.new(mPos.X + 6, mPos.Y + 16);
-
-					--CursorOutline.PointA = Cursor.PointA;
-					--CursorOutline.PointB = Cursor.PointB;
-					--CursorOutline.PointC = Cursor.PointC;
-
-					RenderStepped:Wait();
-				end;
-
-				InputService.MouseIconEnabled = State;
-
-				Cursor:Destroy();
-				CursorOutline:Destroy();
-			end);
-		end;
+		if Toggled then Outer.Visible = true end
 
 		if (not Config.DontFade) then
 			Outer.Parent = ScreenGui;
@@ -4411,9 +4346,8 @@ function Library:CreateWindow(...)
 			task.wait(FadeTime);
 		end;
 
+		if Library.Unloaded then return end
 		Outer.Visible = Toggled;
-
-		Outer.Parent = Toggled and ScreenGui or nil;
 
 		Fading = false;
 	end

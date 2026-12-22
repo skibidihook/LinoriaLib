@@ -3919,7 +3919,7 @@ function NeverLose:CreateWindow(Config)
 	WindowFrame.ClipsDescendants = true
 	WindowFrame.Position = UDim2.new(255, 0, 255, 0)
 	WindowFrame.Size = Window.Size
-	WindowFrame.Active = true;
+	WindowFrame.Active = false;
 
 	if not NeverLose.EnabledBlur then
 		WindowFrame.BackgroundTransparency = 0.0255

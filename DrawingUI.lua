@@ -1,5 +1,5 @@
 local UserInputService, RunService = game:GetService('UserInputService'), game:GetService('RunService')
-local Lifecycle = { Connections = {}, Drawings = {}, Alive = true, Owners = {}, CursorWindows = {}, CursorCount = 0 }
+local Lifecycle = { Connections = {}, Drawings = {}, Alive = true, Owners = {} }
 local function Connect(Signal, Callback)
     local C = Signal:Connect(function(...) if Lifecycle.Alive then Callback(...) end end)
     table.insert(Lifecycle.Connections, C)
@@ -10,61 +10,18 @@ local function NewDrawing(Kind)
     table.insert(Lifecycle.Drawings, D)
     return D
 end
-local function WriteMouse(Behavior, Icon)
-    Lifecycle.CursorWriting = true
-    UserInputService.MouseBehavior, UserInputService.MouseIconEnabled = Behavior, Icon
-    Lifecycle.CursorWriting = false
-end
-local function SetCursorActive(Window, Active)
-    if (Lifecycle.CursorWindows[Window] == true) == Active then return end
-    Lifecycle.CursorWindows[Window] = Active or nil
-    Lifecycle.CursorCount += Active and 1 or -1
-    if Active and Lifecycle.CursorCount == 1 then
-        Lifecycle.MouseBehavior, Lifecycle.MouseState = UserInputService.MouseBehavior, UserInputService.MouseIconEnabled
-        WriteMouse(Enum.MouseBehavior.Default, false)
-    elseif not Active and Lifecycle.CursorCount == 0 then
-        WriteMouse(Lifecycle.MouseBehavior, Lifecycle.MouseState)
-        Lifecycle.MouseBehavior, Lifecycle.MouseState = nil, nil
-    end
-    if Lifecycle.Cursor then
-        Lifecycle.Cursor.Visible, Lifecycle.CursorOutline.Visible = Lifecycle.CursorCount > 0, Lifecycle.CursorCount > 0
-    end
-end
-local function InstallCursorGuard()
-    if Lifecycle.RestoreCursorGuard then return end
-    local Prior = getrawmetatable(UserInputService)
-    local Metatable = table.clone(Prior)
-    local Old = rawget(Prior, "__newindex")
-    local Hook = newcclosure(function(Object, Property, Value)
-        if Object == UserInputService and Lifecycle.Alive and Lifecycle.CursorCount > 0 and not Lifecycle.CursorWriting then
-            if Property == "MouseBehavior" and typeof(Value) == "EnumItem" and Value.EnumType == Enum.MouseBehavior then
-                Lifecycle.MouseBehavior = Value
-                Value = Enum.MouseBehavior.Default
-                if UserInputService.MouseBehavior == Value then return end
-            elseif Property == "MouseIconEnabled" and type(Value) == "boolean" then
-                Lifecycle.MouseState = Value
-                Value = false
-                if not UserInputService.MouseIconEnabled then return end
-            end
-        end
-        return Old(Object, Property, Value)
-    end)
-    rawset(Metatable, "__newindex", Hook)
-    rawset(Metatable, "__metatable", "The metatable is locked")
-    if type(setstackhidden) == "function" then setstackhidden(Hook, true) end
-    setrawmetatable(UserInputService, table.freeze(Metatable))
-    Lifecycle.RestoreCursorGuard = function()
-        if getrawmetatable(UserInputService) == Metatable then setrawmetatable(UserInputService, Prior) end
-    end
-end
 local function DestroyLibrary()
     if not Lifecycle.Alive then return end
-    if Lifecycle.FocusedBox then Lifecycle.FocusedBox:Unfocus(false) end
     Lifecycle.Alive = false
-    if Lifecycle.RestoreCursorGuard then Lifecycle.RestoreCursorGuard() end
-    if Lifecycle.MouseState ~= nil then WriteMouse(Lifecycle.MouseBehavior, Lifecycle.MouseState) end
+    local Success, Failure = pcall(function()
+        if Lifecycle.FocusedBox then Lifecycle.FocusedBox:Unfocus(false) end
+    end)
     for _, C in next, Lifecycle.Connections do C:Disconnect() end
     for _, D in next, Lifecycle.Drawings do pcall(function() D:Remove() end) end
+    table.clear(Lifecycle.Connections)
+    table.clear(Lifecycle.Drawings)
+    table.clear(Lifecycle.Owners)
+    if not Success then error(Failure, 0) end
 end
 local function Decode64(S)
     local Alphabet, Lookup = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', {}
@@ -1001,15 +958,6 @@ windowClass.new = function(options: table)
     }, window.allDrawings)
     if options.theme then window:setTheme(options.theme) end
 
-    InstallCursorGuard()
-    if not Lifecycle.Cursor then
-        Lifecycle.CursorOutline, Lifecycle.Cursor = NewDrawing("Triangle"), NewDrawing("Triangle")
-        Lifecycle.CursorOutline.Filled, Lifecycle.CursorOutline.Thickness = false, 2
-        Lifecycle.CursorOutline.Color, Lifecycle.CursorOutline.ZIndex = Color3.new(0, 0, 0), 10000
-        Lifecycle.Cursor.Filled, Lifecycle.Cursor.ZIndex = true, 10001
-    end
-    window.Cursor, window.CursorOutline = Lifecycle.Cursor, Lifecycle.CursorOutline
-    SetCursorActive(window, true)
     Connect(RunService.RenderStepped, function() Layout(window) end)
     Connect(UserInputService.InputChanged, function(Input)
         if Input.UserInputType ~= Enum.UserInputType.MouseWheel or not window.active or window.mouseHeld then return end
@@ -1023,6 +971,7 @@ windowClass.new = function(options: table)
         end
     end)
     Connect(UserInputService.WindowFocusReleased, function() window:unfocusTextBox() end)
+    Connect(UserInputService.TextBoxFocused, function() window:unfocusTextBox() end)
 
 	return window, window.flags;
 end;
@@ -2514,10 +2463,10 @@ do
 		table_insert(self.clickDetectors, onClicked);
 	end;
 	function windowClass:toggle()
+        if not Lifecycle.Alive then return end
         self:unfocusTextBox()
 		local enabled = not self.active;
 		self.active = enabled;
-        SetCursorActive(self, enabled)
 
 		for i = 1, #self.connectedToggles do
 			task_spawn(self.connectedToggles[i], enabled);
@@ -2825,31 +2774,6 @@ do
         return Entry and ((Shift and Entry[2]) or Entry[1])
     end
 
-    local function CaptureMovement(Box)
-        local Player = game:GetService("Players").LocalPlayer
-        local Scripts = Player and Player:FindFirstChild("PlayerScripts")
-        local Module = Scripts and Scripts:FindFirstChild("PlayerModule")
-        if Module then
-            local Ok, Controls = pcall(function() return require(Module):GetControls() end)
-            if not Box.Focused then return end
-            if Ok and Controls then
-                Box.Controls, Box.RestoreControls = Controls, Controls.controlsEnabled ~= false
-                pcall(function() Controls:Disable() end)
-            end
-        end
-        Box.Camera = workspace.CurrentCamera
-        if Box.Camera then
-            Box.CameraType = Box.Camera.CameraType
-            Box.Camera.CameraType = Enum.CameraType.Scriptable
-        end
-    end
-
-    local function RestoreMovement(Box)
-        if Box.Controls and Box.RestoreControls then pcall(function() Box.Controls:Enable() end) end
-        if Box.Camera and Box.CameraType ~= nil then pcall(function() Box.Camera.CameraType = Box.CameraType end) end
-        Box.Controls, Box.Camera, Box.CameraType = nil, nil, nil
-    end
-
     function windowClass:unfocusTextBox()
         if self.FocusedInput then self.FocusedInput:Unfocus(false) end
     end
@@ -2860,7 +2784,8 @@ do
             if Box and (not Box.Region.Visible or not self:isWithin(Box.Region, Position or UserInputService:GetMouseLocation())) then Box:Unfocus(false) end
             return false
         end
-        if not Box or Input.UserInputType ~= Enum.UserInputType.Keyboard then return false end
+        if not Lifecycle.Alive or not Box or Input.UserInputType ~= Enum.UserInputType.Keyboard then return false end
+        if UserInputService:GetFocusedTextBox() then self:unfocusTextBox() return false end
         Box:HandleKey(Input.KeyCode)
         return true
     end
@@ -2874,7 +2799,7 @@ do
             Region = Control.drawings.outline, Tab = Control.tab, SelectedAll = false
         }
         function Box:Render()
-            if not self.Alive then return end
+            if not self.Alive or not Lifecycle.Alive then return end
             local Text = self.Value
             if Text == "" and not self.Focused then Text = self.Placeholder end
             if self.Focused then Text ..= "|" end
@@ -2890,6 +2815,7 @@ do
             Control.drawings.selection.Transparency = self.Focused and self.SelectedAll and self.Value ~= "" and 0.4 or 0
         end
         function Box:Set(Text, FireChanged)
+            if not self.Alive or not Lifecycle.Alive then return end
             Text = tostring(Text):gsub("[%c]", ""):sub(1, self.MaxLength)
             if self.Numeric and Text ~= "" and not tonumber(Text) then return end
             self.Value, self.SelectedAll = Text, false
@@ -2903,25 +2829,24 @@ do
         end
         function Box:IsFocused() return self.Focused end
         function Box:Focus()
-            if self.Focused or not self.Region.Visible or not Window.active or not self.Tab.active then return end
+            if not Lifecycle.Alive or not self.Alive or self.Focused or not self.Region.Visible or not Window.active or not self.Tab.active or UserInputService:GetFocusedTextBox() then return end
             if Lifecycle.FocusedBox then Lifecycle.FocusedBox:Unfocus(false) end
+            if not Lifecycle.Alive then return end
             Window.FocusedInput, Lifecycle.FocusedBox = self, self
             self.Focused = true
             self:Render()
-            CaptureMovement(self)
         end
         function Box:Unfocus(EnterPressed)
             if Window.FocusedInput ~= self then return end
             Window.FocusedInput, Lifecycle.FocusedBox = nil, nil
             self.Focused, self.SelectedAll = false, false
-            RestoreMovement(self)
             self:Render()
             if self.FocusLostCallback then self.FocusLostCallback(EnterPressed == true) end
         end
         function Box:OnChanged(Callback) self.Changed = Callback end
         function Box:OnFocusLost(Callback) self.FocusLostCallback = Callback end
         function Box:HandleKey(Key, Shift, ControlDown)
-            if not self.Focused then return end
+            if not Lifecycle.Alive or not self.Alive or not self.Focused then return end
             if Shift == nil then Shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift) end
             if ControlDown == nil then ControlDown = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl) end
             if Key == Enum.KeyCode.Return or Key == Enum.KeyCode.KeypadEnter then self:Unfocus(true)
@@ -2984,13 +2909,6 @@ function tabClass:addInput(Options, Column)
 end
 
 Layout = function(Window)
-    if Window.active then
-        local Position = UserInputService:GetMouseLocation()
-        local Cursor, Outline = Lifecycle.Cursor, Lifecycle.CursorOutline
-        Cursor.PointA, Cursor.PointB, Cursor.PointC = Position, Position + vector2(16, 6), Position + vector2(6, 16)
-        Outline.PointA, Outline.PointB, Outline.PointC = Cursor.PointA, Cursor.PointB, Cursor.PointC
-        Cursor.Color = Window.Theme.AccentColor
-    end
     for _, Tab in next, Window.tabSettings.tabs do
         for Column = 1, 2 do
             if not Tab.Rows then continue end

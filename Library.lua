@@ -146,12 +146,12 @@ function Library:CreateLabel(Properties, IsHud)
 end
 
 function Library:MakeDraggable(Inst, Cutoff)
-    Inst.Active = true
+    Inst.Active = false
     Inst.InputBegan:Connect(function(Input)
-        if Input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+        if Library.Unloaded or Input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
         local ObjPos = Vector2.new(GetMouseX() - Inst.AbsolutePosition.X, GetMouseY() - Inst.AbsolutePosition.Y)
         if ObjPos.Y > (Cutoff or 40) then return end
-        while InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
+        while not Library.Unloaded and Inst.Parent and Inst.Visible and InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do
             Inst.Position = UDim2.new(
                 0, GetMouseX() - ObjPos.X + (Inst.Size.X.Offset * Inst.AnchorPoint.X),
                 0, GetMouseY() - ObjPos.Y + (Inst.Size.Y.Offset * Inst.AnchorPoint.Y)
@@ -182,8 +182,9 @@ function Library:AddToolTip(InfoStr, HoverInstance)
         IsHovering = true
         Tooltip.Position = UDim2.fromOffset(GetMouseX() + 15, GetMouseY() + 12)
         Tooltip.Visible = true
-        while IsHovering do
+        while IsHovering and not Library.Unloaded and HoverInstance.Parent and Tooltip.Parent do
             RunService.Heartbeat:Wait()
+            if Library.Unloaded or not Tooltip.Parent then break end
             Tooltip.Position = UDim2.fromOffset(GetMouseX() + 15, GetMouseY() + 12)
         end
     end)
@@ -242,16 +243,32 @@ end
 Library.AccentColorDark = Library:GetDarkerColor(Library.AccentColor)
 
 function Library:GiveSignal(Signal)
+    if Library.Unloaded then
+        Signal:Disconnect()
+        return
+    end
     table.insert(Library.Signals, Signal)
 end
 
 function Library:Unload()
-    if Library.UnfocusTextBox then Library:UnfocusTextBox() end
+    if Library.Unloaded then return end
+    Library.Unloaded = true
+    local FocusSuccess, FocusFailure = pcall(function() Library:UnfocusTextBox() end)
     for i = #Library.Signals, 1, -1 do
         table.remove(Library.Signals, i):Disconnect()
     end
-    if Library.OnUnload then Library.OnUnload() end
+    local Callback = Library.OnUnload
+    Library.OnUnload = nil
+    local CallbackSuccess, CallbackFailure = true, nil
+    if Callback then CallbackSuccess, CallbackFailure = pcall(Callback) end
     ScreenGui:Destroy()
+    table.clear(Library.OpenedFrames)
+    table.clear(Library.Registry)
+    table.clear(Library.RegistryMap)
+    table.clear(Library.HudRegistry)
+    table.clear(Library.DependencyBoxes)
+    if not FocusSuccess then error(FocusFailure, 0) end
+    if not CallbackSuccess then error(CallbackFailure, 0) end
 end
 
 function Library:OnUnload(Callback) Library.OnUnload = Callback end
@@ -293,36 +310,6 @@ local function KeyToChar(KeyCode)
     return (Shift and Entry[2]) or Entry[1]
 end
 
-local function GetControls()
-    local LocalPlayer = Players.LocalPlayer
-    local Scripts = LocalPlayer and LocalPlayer:FindFirstChild('PlayerScripts')
-    local Module = Scripts and Scripts:FindFirstChild('PlayerModule')
-    if not Module then return nil end
-    local Ok, Controls = pcall(function() return require(Module):GetControls() end)
-    return Ok and Controls or nil
-end
-
-local SavedCameraType
-local function SetMovementEnabled(Enabled)
-    local Controls = GetControls()
-    if Controls then
-        pcall(function()
-            if Enabled then Controls:Enable() else Controls:Disable() end
-        end)
-    end
-    local Camera = workspace.CurrentCamera
-    if not Camera then return end
-    if Enabled then
-        if SavedCameraType ~= nil then
-            pcall(function() Camera.CameraType = SavedCameraType end)
-            SavedCameraType = nil
-        end
-    elseif SavedCameraType == nil then
-        SavedCameraType = Camera.CameraType
-        pcall(function() Camera.CameraType = Enum.CameraType.Scriptable end)
-    end
-end
-
 function Library:CreateTextBox(Properties)
     local Container = Properties.Parent
     local Padding = 2
@@ -348,10 +335,13 @@ function Library:CreateTextBox(Properties)
     Library:ApplyTextStroke(Label)
     Library:AddToRegistry(Label, { TextColor3 = 'FontColor' })
     Box.Label = Label
-    Label.Destroying:Connect(function() Box.Alive = false end)
+    Label.Destroying:Connect(function()
+        Box.Alive, Box.Focused = false, false
+        if ActiveTextBox == Box then ActiveTextBox = nil end
+    end)
 
     function Box:Render()
-        if not Box.Alive then return end
+        if not Box.Alive or Library.Unloaded then return end
         if Box.Value == '' and not Box.Focused then
             Label.Text = Box.Placeholder
             Label.TextColor3 = Color3.fromRGB(190, 190, 190)
@@ -369,6 +359,7 @@ function Library:CreateTextBox(Properties)
     end
 
     function Box:Set(Text, FireChanged)
+        if not Box.Alive or Library.Unloaded then return end
         Text = tostring(Text)
         if Box.MaxLength and #Text > Box.MaxLength then Text = string.sub(Text, 1, Box.MaxLength) end
         Box.Value = Text
@@ -386,11 +377,12 @@ function Library:CreateTextBox(Properties)
     function Box:IsFocused() return Box.Focused end
 
     function Box:Focus()
+        if not Box.Alive or Box.Focused or Library.Unloaded or InputService:GetFocusedTextBox() then return end
         if ActiveTextBox and ActiveTextBox ~= Box then ActiveTextBox:Unfocus(false) end
+        if not Box.Alive or Library.Unloaded then return end
         ActiveTextBox = Box
         Box.Focused = true
         Box:Render()
-        task.spawn(SetMovementEnabled, false)
     end
 
     function Box:Unfocus(EnterPressed)
@@ -401,7 +393,6 @@ function Library:CreateTextBox(Properties)
         if Box.FocusLostCallback then
             Library:SafeCallback(Box.FocusLostCallback, EnterPressed and true or false)
         end
-        task.spawn(SetMovementEnabled, true)
     end
 
     function Box:OnChanged(Func) Box.Changed = Func end
@@ -426,7 +417,11 @@ Library:GiveSignal(InputService.InputBegan:Connect(function(Input)
         if Box and not Library:IsMouseOverFrame(Box.Region) then Box:Unfocus(false) end
         return
     end
-    if not Box or Kind ~= Enum.UserInputType.Keyboard then return end
+    if not Box or not Box.Alive or Library.Unloaded or Kind ~= Enum.UserInputType.Keyboard then return end
+    if InputService:GetFocusedTextBox() then
+        Box:Unfocus(false)
+        return
+    end
     local Key = Input.KeyCode
     if Key == Enum.KeyCode.Return or Key == Enum.KeyCode.KeypadEnter then
         Box:Unfocus(true)
@@ -442,6 +437,10 @@ end))
 
 Library:GiveSignal(InputService.WindowFocusReleased:Connect(function()
     if ActiveTextBox then ActiveTextBox:Unfocus(false) end
+end))
+
+Library:GiveSignal(InputService.TextBoxFocused:Connect(function()
+    Library:UnfocusTextBox()
 end))
 
 local function CreateOutlinedBox(Properties)
@@ -2412,54 +2411,17 @@ function Library:CreateWindow(...)
         return Tab
     end
 
-    local ModalElement = Library:Create('TextButton', {
-        BackgroundTransparency = 1, Size = UDim2.new(), Visible = true,
-        Text = '', Modal = false, Parent = ScreenGui,
-    })
-
     local TransparencyCache = {}
     local Toggled, Fading = false, false
 
     function Library:Toggle()
-        if Fading then return end
+        if Fading or Library.Unloaded then return end
         local FadeTime = Config.MenuFadeTime
         Fading = true
         Toggled = not Toggled
-        ModalElement.Modal = Toggled
         if not Toggled and Library.UnfocusTextBox then Library:UnfocusTextBox() end
 
-        if Toggled then
-            Outer.Visible = true
-            task.spawn(function()
-                local State = InputService.MouseIconEnabled
-                local Cursor = Drawing.new('Triangle')
-                Cursor.Thickness = 1
-                Cursor.Filled = true
-                Cursor.Visible = true
-                local CursorOutline = Drawing.new('Triangle')
-                CursorOutline.Thickness = 1
-                CursorOutline.Filled = false
-                CursorOutline.Color = Color3.new(0, 0, 0)
-                CursorOutline.Visible = true
-
-                while Toggled and ScreenGui.Parent do
-                    InputService.MouseIconEnabled = false
-                    local Pos = InputService:GetMouseLocation()
-                    Cursor.Color = Library.AccentColor
-                    Cursor.PointA = Vector2.new(Pos.X, Pos.Y)
-                    Cursor.PointB = Vector2.new(Pos.X + 16, Pos.Y + 6)
-                    Cursor.PointC = Vector2.new(Pos.X + 6, Pos.Y + 16)
-                    CursorOutline.PointA = Cursor.PointA
-                    CursorOutline.PointB = Cursor.PointB
-                    CursorOutline.PointC = Cursor.PointC
-                    PreRender:Wait()
-                end
-
-                InputService.MouseIconEnabled = State
-                Cursor:Remove()
-                CursorOutline:Remove()
-            end)
-        end
+        if Toggled then Outer.Visible = true end
 
         for _, Desc in next, Outer:GetDescendants() do
             local Properties = {}
@@ -2489,11 +2451,13 @@ function Library:CreateWindow(...)
         end
 
         task.wait(FadeTime)
+        if Library.Unloaded then return end
         Outer.Visible = Toggled
         Fading = false
     end
 
     Library:GiveSignal(InputService.InputBegan:Connect(function(Input, Processed)
+        if Library.Unloaded or InputService:GetFocusedTextBox() then return end
         if ActiveTextBox and KeyToChar(Input.KeyCode) then return end
         if type(Library.ToggleKeybind) == 'table' and Library.ToggleKeybind.Type == 'KeyPicker' then
             if Input.UserInputType == Enum.UserInputType.Keyboard and Input.KeyCode.Name == Library.ToggleKeybind.Value then
