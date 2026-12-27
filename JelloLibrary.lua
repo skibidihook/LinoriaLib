@@ -500,6 +500,7 @@ local NewPopup = function(Width, Height, Square)
 end
 
 local ActiveTextBox
+local IsTyping = function() return ActiveTextBox ~= nil or Library.IsTyping ~= nil and Library.IsTyping() end
 local ContextActionService, KeyBlock = Service("ContextActionService"), HttpService:GenerateGUID(false)
 local BlockKeys = function(Blocked)
     if not Blocked then ContextActionService:UnbindCoreAction(KeyBlock) return end
@@ -791,7 +792,7 @@ do
             if KeyPicker.Value == "MB1" then return InputService:IsMouseButtonPressed(MouseLeft) end
             if KeyPicker.Value == "MB2" then return InputService:IsMouseButtonPressed(MouseRight) end
             if KeyPicker.Value == "MB3" then return InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton3) end
-            return InputService:IsKeyDown(Enum.KeyCode[KeyPicker.Value])
+            return InputService:IsKeyDown(Enum.KeyCode[KeyPicker.Value]) and not IsTyping()
         end
         function KeyPicker:Update()
             local State, ListMode = KeyPicker:GetState(), Library.KeypickerListMode or 3
@@ -843,12 +844,12 @@ do
                 task.defer(function() Picking, Library.PickingKey = false, false end)
                 return
             end
-            if ActiveTextBox or Library.PickingKey then return end
-            if Key == KeyPicker.Value and KeyPicker.Mode == "Toggle" then
+            if Key ~= KeyPicker.Value or Library.PickingKey or IsTyping() then return end
+            if KeyPicker.Mode == "Toggle" then
                 KeyPicker.Toggled = not KeyPicker.Toggled
                 KeyPicker:DoClick()
             end
-            if Key == KeyPicker.Value then KeyPicker:Update() end
+            KeyPicker:Update()
         end))
         Library:GiveSignal(InputService.InputEnded:Connect(function()
             if KeyPicker.Mode == "Hold" and not Picking then KeyPicker:Update() end
@@ -1660,7 +1661,7 @@ local BuildHud = function(Config)
         end
     end))
     Library:GiveSignal(InputService.InputBegan:Connect(function(Input, Processed)
-        if ActiveTextBox or Library.Opened or Library.PickingKey or not Categories.Visible or not Hud.Visible then return end
+        if Library.Opened or Library.PickingKey or not Categories.Visible or not Hud.Visible or IsTyping() then return end
         local Tab, Name = Order[TabIndex], Input.KeyCode.Name
         if not Tab then return end
         local Module = Tab.Modules[ModuleIndex]
@@ -4302,7 +4303,7 @@ function Library:CreateWindow(...)
     end))
 
     Library:GiveSignal(InputService.InputBegan:Connect(function(Input, Processed)
-        if Input.UserInputType ~= Enum.UserInputType.Keyboard or ActiveTextBox or Library.PickingKey then return end
+        if Input.UserInputType ~= Enum.UserInputType.Keyboard or Library.PickingKey or IsTyping() then return end
         local Bind = Library.ToggleKeybind
         if type(Bind) == "table" and Bind.Type == "KeyPicker" then
             if Input.KeyCode.Name ~= Bind.Value then return end
